@@ -1,0 +1,25 @@
+NOTICE
+======
+
+PinchZoom（投屏双指缩放助手）
+
+本项目包含以下第三方组件：
+
+1. vendor/scrcpy-server-v3.1.jar
+   来源：https://github.com/Genymobile/scrcpy/releases/tag/v3.1
+   许可证：Apache License 2.0
+   用途：手机端多点触控注入的服务端程序，由 adb 推送到 /data/local/tmp 临时运行，
+        进程退出时自动删除，不会在手机上安装任何应用。
+   该 jar 由 scrcpy 官方发布包中的 `scrcpy-server` 文件直接复制而来，未做任何修改。
+   scrcpy 源码许可证全文见：
+   https://github.com/Genymobile/scrcpy/blob/v3.1/LICENSE
+
+2. scrcpy 控制协议
+   本项目按 scrcpy v3.1 的公开协议实现控制通道客户端（消息字节布局依据
+   app/src/control_msg.c 与 server/.../control/ControlMessageReader.java）。
+   scrcpy 项目作者：Genymobile，协议与协议实现同样遵循 Apache License 2.0。
+
+3. PyInstaller / Tcl-Tk（若用户自行打包为 exe）
+   均为各自项目独立发行，不随本仓库分发。
+
+其余代码为原创实现。

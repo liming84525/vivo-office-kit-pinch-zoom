@@ -1,0 +1,26 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# 运行产物 / 本机验证截图（含手机画面，不入库）
+live_out/
+live_out2/
+live_auto/
+live_*/
+*.log
+
+# 打包产物
+*.zip
+
+# 本机一次性脚本（读取本机凭据管理器，不适合公开）
+tests/github_probe.py
+
+# 编辑器 / 系统
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
+.DS_Store
