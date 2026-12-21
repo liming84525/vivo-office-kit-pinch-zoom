@@ -74,6 +74,7 @@ PC                                     手机
 | `injector.py` | 轨迹 → 消息时序 |
 | `winhook.py` | 全局 Ctrl+滚轮钩子 |
 | `winapi.py` | Windows 窗口 API |
+| `console.py` | 控制台输出切 UTF-8（避免非中文 Windows 打印中文崩溃） |
 | `ui.py` | 主界面与装配（含「一键开始」） |
 
 ## 5. 协议要点（源码核实，非记忆）
@@ -177,7 +178,7 @@ PC                                     手机
 PinchZoom/
 ├─ 启动.bat
 ├─ README.md
-├─ pinchzoom/            13 个模块
+├─ pinchzoom/            14 个模块
 ├─ tests/                hook_check / live_check / auto_flow / ui_auto / list_windows
 ├─ vendor/scrcpy-server-v3.1.jar
 └─ docs/superpowers/specs/2026-12-21-pinchzoom-design.md

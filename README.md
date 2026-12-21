@@ -11,6 +11,8 @@
 
 仓库地址：<https://github.com/liming84525/vivo-office-kit-pinch-zoom>
 
+[![selftest](https://github.com/liming84525/vivo-office-kit-pinch-zoom/actions/workflows/selftest.yml/badge.svg)](https://github.com/liming84525/vivo-office-kit-pinch-zoom/actions/workflows/selftest.yml)　离线自检（CI 每次推送都跑，必须 ALL OK）
+
 ## 效果演示
 
 真机（vivo X200 Pro）注入 1.6 倍双指捏合前后对比 —— 被投屏的浏览器页面**真的**被放大了：
@@ -170,20 +172,26 @@ python tests/ui_auto.py                                  # 跑 GUI 一键开始�
 PinchZoom/
 ├─ 启动.bat                 双击启动
 ├─ README.md
+├─ LICENSE                  自研代码 MIT（vendor 内的 scrcpy server 为 Apache-2.0，见 NOTICE）
+├─ NOTICE                  第三方组件归属
 ├─ pinchzoom/
 │  ├─ protocol.py           scrcpy 控制协议编码与连接
 │  ├─ server.py             手机端 scrcpy server 生命周期
-│  ├─ adbutil.py            adb 命令行封装 + 输出解析
+│  ├─ adbutil.py            adb 命令行封装 + 输出解析 + mDNS 发现
+│  ├─ autodetect.py         自动发现设备与投屏窗口
 │  ├─ deviceinfo.py         屏幕尺寸与旋转
 │  ├─ mapper.py             投屏窗口坐标 ↔ 手机坐标
 │  ├─ gesture.py            双指捏合轨迹生成
 │  ├─ injector.py           轨迹 → 控制消息
 │  ├─ winhook.py            全局 Ctrl+滚轮钩子
 │  ├─ winapi.py             Windows 窗口 API
+│  ├─ console.py            控制台 UTF-8 兜底
 │  ├─ config.py             配置持久化
 │  ├─ ui.py                 主界面
 │  └─ selftest.py           离线自检
-├─ tests/hook_check.py      开发期钩子检查
+├─ tests/                   hook_check / live_check / auto_flow / ui_auto / list_windows / inspect_window
 ├─ vendor/scrcpy-server-v3.1.jar
-└─ docs/superpowers/specs/  设计文档
+├─ docs/demo/               真机演示截图
+├─ docs/superpowers/specs/  设计文档
+└─ .github/workflows/       CI（windows-latest 跑 selftest）
 ```
