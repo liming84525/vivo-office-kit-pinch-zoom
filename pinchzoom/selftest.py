@@ -12,6 +12,7 @@ import struct
 import sys
 
 from .adbutil import parse_display_size, parse_rotation, parse_wm_size
+from .console import enable_utf8_console
 from .gesture import build_pinch, default_span
 from .injector import PinchInjector
 from .mapper import Rect, ScreenMapper
@@ -202,6 +203,7 @@ def test_window_scoring() -> None:
 
 def run_all() -> bool:
     global _failures, _checks
+    enable_utf8_console()
     _failures = []
     _checks = 0
     print("PinchZoom 离线自检")

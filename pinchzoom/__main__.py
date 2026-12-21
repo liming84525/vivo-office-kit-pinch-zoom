@@ -99,6 +99,9 @@ def _pair(args) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    from .console import enable_utf8_console
+
+    enable_utf8_console()
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv and argv[0] == "selftest":
         return _selftest()
