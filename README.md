@@ -11,6 +11,21 @@
 
 仓库地址：<https://github.com/liming84525/vivo-office-kit-pinch-zoom>
 
+## 效果演示
+
+真机（vivo X200 Pro）注入 1.6 倍双指捏合前后对比 —— 被投屏的浏览器页面**真的**被放大了：
+
+| 注入前 | 注入 1.6x 后 |
+|---|---|
+| ![注入前](docs/demo/pinch-before.png) | ![注入后](docs/demo/pinch-after.png) |
+
+同一页面注入 0.55 倍（缩小）后恢复原状：
+
+![缩小后](docs/demo/pinch-zoom-out.png)
+
+> 这说明手机端收到的是**真正的双指手势**（`ACTION_POINTER_DOWN` + 两根手指的 MOVE 轨迹），
+> 而不是两次单指点击——`ScaleGestureDetector` 正常识别并缩放。
+
 ---
 
 ## 一、前置条件
