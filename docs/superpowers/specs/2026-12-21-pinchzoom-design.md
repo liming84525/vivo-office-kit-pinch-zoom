@@ -131,10 +131,34 @@ PC                                     手机
 
 ### 6.2 设备的自动发现
 
-- USB：`adb devices -l`
-- 无线调试：`adb mdns services` 找到 `_adb-tls-connect._tcp` 后自动 `adb connect`
-  （需已配对；配对一次后长期有效）
-- mDNS 服务名（如 `adb-10AF2E27U6002ZQ-ePZXnc._adb-tls-connect._tcp`）也要识别为无线设备
+初版只有一条路（mDNS），实测「第二天就找不到手机」。2026-12-22 定位到两个真因：
+
+| 真因 | 证据 | 处置 |
+|---|---|---|
+| 手机侧：无线调试**每次重启服务都换随机端口**（昨天 39135 → 今天 39235） | mDNS 广播地址变了 | 每次重新发现，并把上次地址存下来做兜底 |
+| 手机侧：**重置无线调试会把配对关系作废** | `adb.log`：`SSLV3_ALERT_CERTIFICATE_UNKNOWN`；端口通但握手被拒 | 用 TCP 探测区分「端口不通」和「配对失效」，后者直接提示重新配对 |
+| 电脑侧：adb 服务跑久了，**自带的 mDNS 响应器会挂掉** | `adb mdns check` → `ERROR: mdns daemon unavailable`，且 `adb mdns services` 静默返回空 | 发现前先体检，不可用就 `kill-server` + `start-server` 再扫 |
+| 电脑侧：配置里存了**过期序列号**，卡住整个连接流程 | 序列号指向昨天的地址 | 陈旧序列号不再阻塞，改用真正在线的设备 |
+
+改成**四路兜底**（`autodetect.discover_devices`），任何一路通就能用：
+
+1. **USB** —— `adb devices -l` 里状态为 device 且序列号不含 `:`
+2. **固定端口** —— 配置里的 `<IP>:5555`。用 USB 跑过一次 `adb tcpip 5555` 之后，
+   手机用**普通 TCP** 监听，走的是 USB 调试那条长期有效的授权，
+   不受无线调试开关和 TLS 配对重置影响（唯一真正「第二天照常能用」的方案）
+3. **上次地址** —— 配置里的 `last_addr`，端口没变时直接可用
+4. **mDNS** —— 无线调试广播的当前地址（端口每次都变，只能靠这里重找）
+
+挑选优先级：USB > 固定端口 > 无线 > mDNS > 上次地址（`SOURCE_PRIORITY`）。
+
+其它实测细节：
+
+- 手机的**配对端口只在打开「使用配对码配对设备」弹窗时**才广播，
+  所以配对窗口会后台轮询 mDNS，把配对地址自动填进去，用户只填 6 位码
+- 连接端口**不接受配对请求**（`adb pair <连接端口>` 报 TLS handshake 失败），只能用配对端口
+- 配对码**有效期约 5 分钟**，过期时 adb 只报一句
+  `protocol fault (couldn't read status message)`；`adbutil.explain_pair_failure` 把它翻译成人话
+- 配对码要过 `adbutil.normalize_pair_code`：带 UTF-8 BOM 的码会让配对莫名失败
 
 ## 7. 手势输入
 

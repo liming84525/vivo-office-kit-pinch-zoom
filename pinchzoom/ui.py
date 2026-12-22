@@ -11,12 +11,19 @@ from __future__ import annotations
 
 import queue
 import threading
+import time
 import tkinter as tk
 from tkinter import messagebox, ttk
 
 from . import winapi
-from .adbutil import Adb, AdbError
-from .autodetect import find_mirror_windows, pick_device, pick_window, scan_devices
+from .adbutil import Adb, AdbError, explain_pair_failure, normalize_pair_code
+from .autodetect import (
+    Discovery,
+    discover_devices,
+    find_mirror_windows,
+    pick_device,
+    pick_window,
+)
 from .config import load_config, save_config
 from .deviceinfo import DisplayInfo, query_display_info
 from .injector import PinchInjector
@@ -131,6 +138,8 @@ class PinchZoomApp:
         self._events: queue.Queue = queue.Queue()
         self._lock = threading.Lock()
         self._mdns_connect: str | None = None
+        self._discovery = Discovery()
+        self._pair_var: tk.StringVar | None = None
 
         self.root = tk.Tk()
         self.root.title("PinchZoom · 投屏双指缩放助手")
@@ -170,6 +179,7 @@ class PinchZoomApp:
         ttk.Entry(row1, textvariable=self.var_adb, width=26).pack(side="left", padx=4)
         ttk.Button(row1, text="自动", command=self._auto_adb).pack(side="left")
         ttk.Button(row1, text="无线调试配对", command=self._pair_dialog).pack(side="left", padx=4)
+        ttk.Button(row1, text="用 USB 固定端口", command=self._fix_port_usb).pack(side="left", padx=4)
 
         row2 = ttk.Frame(dev)
         row2.pack(fill="x", padx=6, pady=4)
@@ -270,6 +280,11 @@ class PinchZoomApp:
                     self.log_text.see("end")
                 elif kind == "status":
                     self.var_status.set(f"状态：{payload}")
+                elif kind == "pair_addr":
+                    var = getattr(self, "_pair_var", None)
+                    if var is not None:
+                        var.set(payload)
+                        self.log(f"自动填上配对地址: {payload}")
         except queue.Empty:
             pass
         self.root.after(100, self._poll_events)
@@ -286,32 +301,63 @@ class PinchZoomApp:
     def _make_adb(self) -> Adb:
         return Adb(self.var_adb.get().strip() or None, self.var_serial.get().strip() or None)
 
+    def _mdns_services(self, adb: Adb) -> list[tuple[str, str, str]]:
+        """mDNS 扫描；响应器挂掉时自动重启 adb 服务再试一次。
+
+        adb 服务长时间运行会把自带的 mDNS 响应器搞挂，这时 `adb mdns services`
+        静默返回空 —— 无线调试设备就再也发现不了了，表现为「第二天突然找不到手机」。
+        """
+        try:
+            if not adb.mdns_available():
+                self.log("adb 的 mDNS 响应器不可用，正在重启 adb 服务…")
+                adb.restart_server()
+                self.log("adb 服务已重启，重新扫描无线调试设备…")
+        except AdbError as exc:
+            self.log(f"检查 mDNS 失败: {exc}")
+        try:
+            return adb.mdns_services()
+        except AdbError as exc:
+            self.log(f"mDNS 扫描失败: {exc}")
+            return []
+
     def _refresh_devices(self):
         try:
             adb = self._make_adb()
-            devices = adb.devices()
-            if not devices:
+            disc = self._discover_devices(adb)
+            self._discovery = disc
+            if not disc.devices:
                 self.log("没有检测到 adb 设备。手机需开启「开发者选项 → 无线调试」并配对。")
                 return
-            for dev in devices:
-                self.log(f"设备: {dev['serial']}  状态: {dev['state']}")
-            online = [d for d in devices if d["state"] == "device"]
-            if online and not self.var_serial.get().strip():
-                self.var_serial.set(online[0]["serial"])
+            for dev in disc.devices:
+                self.log(f"设备: {dev.serial}  来源={dev.source}  状态={dev.state}  {dev.note}")
+            device = pick_device(disc.devices)
+            if device is not None and not self.var_serial.get().strip():
+                self.var_serial.set(device.serial)
         except AdbError as exc:
             self.log(f"错误: {exc}")
+
+    def _discover_devices(self, adb: Adb) -> Discovery:
+        """多路兜底找设备（USB / 固定端口 / 上次地址 / mDNS）。"""
+        return discover_devices(
+            adb,
+            last_addr=self.config.get("last_addr", ""),
+            fixed_addr=self.config.get("fixed_addr", ""),
+            log=self.log,
+        )
 
     def _pair_dialog(self):
         dlg = tk.Toplevel(self.root)
         dlg.title("无线调试配对")
-        dlg.geometry("420x250")
-        ttk.Label(dlg, text="手机：设置 → 开发者选项 → 无线调试\n"
-                            "点「使用配对码配对设备」，把 IP:端口 和配对码填到这里").pack(
+        dlg.geometry("470x300")
+        ttk.Label(dlg, text="手机：设置 → 开发者选项 → 无线调试 → 点「使用配对码配对设备」\n"
+                            "手机会弹出一个 IP 地址和端口 + 6 位配对码\n"
+                            "IP:端口 点「自动发现」自动填，配对码照着手机输入").pack(
             anchor="w", padx=10, pady=(10, 4))
         row = ttk.Frame(dlg)
         row.pack(fill="x", padx=10)
         ttk.Label(row, text="IP:端口").pack(side="left")
-        var_addr = tk.StringVar()
+        var_addr = tk.StringVar(value=self._discovery.pair_addr or "")
+        self._pair_var = var_addr
         ttk.Entry(row, textvariable=var_addr, width=24).pack(side="left", padx=4)
         ttk.Button(row, text="自动发现", command=lambda: self._discover(dlg, var_addr)).pack(side="left")
         row2 = ttk.Frame(dlg)
@@ -322,40 +368,107 @@ class PinchZoomApp:
         row3 = ttk.Frame(dlg)
         row3.pack(fill="x", padx=10, pady=8)
         ttk.Button(row3, text="配对", command=lambda: self._do_pair(dlg, var_addr.get(), var_code.get())).pack(side="left")
+        if var_addr.get():
+            ttk.Label(dlg, text="（已自动填好配对地址，只要填配对码就行）",
+                      foreground="#1a5fb4").pack(anchor="w", padx=10)
+        else:
+            ttk.Label(dlg, text="（正在自动找配对地址，找到后会自动填上）",
+                      foreground="#1a5fb4").pack(anchor="w", padx=10)
+            threading.Thread(target=self._scan_pair_addr, daemon=True).start()
+
+    def _scan_pair_addr(self) -> None:
+        """后台等手机的配对广播出现，填进配对窗口。
+
+        手机只有在打开「使用配对码配对设备」弹窗时才会广播配对端口，
+        所以这个扫描要重试几次。
+        """
+        for attempt in range(6):
+            try:
+                adb = self._make_adb()
+                services = self._mdns_services(adb)
+                for _name, service, address in services:
+                    if service == "_adb-tls-pairing._tcp":
+                        self._events.put(("pair_addr", address))
+                        return
+            except Exception:
+                pass
+            if attempt < 5:
+                time.sleep(1.5)
+        self.log("没等到手机的配对广播，可以手动填 IP:端口 或再点一次「自动发现」")
 
     def _discover(self, dlg, var_addr) -> None:
         """用 adb 的 mDNS 发现手机广播出来的无线调试地址。"""
         try:
             adb = self._make_adb()
-            pairing, connect = adb.find_wireless_debug()
+            services = self._mdns_services(adb)
+            pairing = None
+            connect = None
+            for _name, service, address in services:
+                if service == "_adb-tls-pairing._tcp":
+                    pairing = pairing or address
+                elif service == "_adb-tls-connect._tcp":
+                    connect = connect or address
+            self._mdns_connect = connect
             if pairing:
                 var_addr.set(pairing)
-                self._mdns_connect = connect
                 self.log(f"自动发现: 配对地址 {pairing}，连接地址 {connect}")
                 messagebox.showinfo("自动发现", f"已找到配对地址：\n{pairing}\n\n请填写手机上的 6 位配对码。")
             else:
-                messagebox.showwarning("自动发现", "没发现无线调试服务。\n请确认手机已打开「无线调试」，且与电脑在同一 Wi-Fi。")
+                messagebox.showwarning(
+                    "自动发现",
+                    "没发现配对地址。\n\n请确认：\n"
+                    "1. 手机「开发者选项 → 无线调试」已打开\n"
+                    "2. 手机上点了「使用配对码配对设备」，弹窗还开着\n"
+                    "3. 手机和电脑连的是同一个 Wi-Fi",
+                )
         except AdbError as exc:
             messagebox.showerror("自动发现失败", str(exc))
 
     def _do_pair(self, dlg, address: str, code: str):
         address = address.strip()
-        code = code.strip()
+        code = normalize_pair_code(code)
+        self._pair_var = None
         if not address or not code:
             messagebox.showwarning("配对", "请填写 IP:端口 和配对码")
+            return
+        if len(code) != 6:
+            messagebox.showwarning("配对", f"配对码应该是 6 位数字，现在识别到 {len(code)} 位：{code}")
             return
         try:
             adb = self._make_adb()
             res = adb.pair(address, code)
-            self.log(f"配对 {address}: {(res.stdout or res.stderr).strip()}")
+            raw = (res.stdout or res.stderr or "").strip()
+            self.log(f"配对 {address}: {raw}")
             if not res.ok:
-                messagebox.showerror("配对失败", (res.stderr or res.stdout).strip())
+                messagebox.showerror("配对失败", explain_pair_failure(raw))
                 return
-            messagebox.showinfo("配对", "配对成功。接下来用「无线调试」主界面的 IP 地址和端口连接。")
             dlg.destroy()
-            self._connect_dialog()
+            self._auto_connect_after_pair()
         except AdbError as exc:
             messagebox.showerror("配对失败", str(exc))
+
+    def _auto_connect_after_pair(self):
+        """配对完直接连上：重新发现连接地址，连上并记下来。"""
+        try:
+            adb = self._make_adb()
+            services = self._mdns_services(adb)
+            connect = None
+            for _name, service, address in services:
+                if service == "_adb-tls-connect._tcp":
+                    connect = connect or address
+                    break
+            if connect:
+                self.var_serial.set(connect)
+                self.config["last_addr"] = connect
+                save_config(self.config)
+                res = adb.connect(connect)
+                self.log(f"连接 {connect}: {(res.stdout or res.stderr).strip()}")
+                if self._connect_device(quiet=True):
+                    self._auto_pick_window(quiet=False)
+                    return
+        except AdbError as exc:
+            self.log(f"自动连接失败: {exc}")
+        self._connect_dialog()
 
     def _connect_dialog(self):
         """用无线调试主界面的 IP:端口 执行 adb connect。"""
@@ -375,10 +488,17 @@ class PinchZoomApp:
     def _discover_connect(self, var_addr) -> None:
         try:
             adb = self._make_adb()
-            _pairing, connect = adb.find_wireless_debug()
+            services = self._mdns_services(adb)
+            connect = None
+            for _name, service, address in services:
+                if service == "_adb-tls-connect._tcp":
+                    connect = connect or address
+                    break
             if connect:
                 var_addr.set(connect)
                 self._mdns_connect = connect
+                self.config["last_addr"] = connect
+                save_config(self.config)
                 self.log(f"自动发现连接地址: {connect}")
             else:
                 messagebox.showwarning("自动发现", "没发现无线调试的连接地址。")
@@ -424,6 +544,12 @@ class PinchZoomApp:
                     )
                 return False
             serial = self.var_serial.get().strip()
+            online_serials = [d["serial"] for d in devices]
+            if serial and serial not in online_serials:
+                # 存的序列号已经失效（手机换了端口 / 没连上），不能让它卡住整个流程
+                self.log(f"序列号 {serial} 当前不在线，改用已连上的设备")
+                self.var_serial.set("")
+                serial = ""
             if not serial:
                 serial = devices[0]["serial"]
                 self.var_serial.set(serial)
@@ -448,6 +574,10 @@ class PinchZoomApp:
             )
             self.injector.start()
             self.set_status(f"已连接 {serial}")
+            if ":" in serial:
+                # 记下这个地址，明天端口没变的话可以直接用
+                self.config["last_addr"] = serial
+                save_config(self.config)
             self._update_mapper()
             return True
         except (AdbError, ServerError, RuntimeError) as exc:
@@ -465,18 +595,14 @@ class PinchZoomApp:
         try:
             adb = self._make_adb()
             adb.start_server()
-            candidates = scan_devices(adb, auto_connect=True)
-            for cand in candidates:
-                self.log(f"发现设备 {cand.serial}  来源={cand.source}  状态={cand.state}")
-            device = pick_device(candidates)
+            disc = self._discover_devices(adb)
+            self._discovery = disc
+            for cand in disc.devices:
+                self.log(f"发现设备 {cand.serial}  来源={cand.source}  状态={cand.state}  {cand.note}")
+            device = pick_device(disc.devices)
             if device is None:
                 self.set_status("未找到手机")
-                messagebox.showwarning(
-                    "未找到手机",
-                    "没有发现可用的手机。\n\n"
-                    "请在手机上打开：设置 → 开发者选项 → 无线调试，\n"
-                    "然后点「无线调试配对」→「自动发现」完成一次配对。",
-                )
+                self._show_no_device_guide(disc)
                 return
             self.var_serial.set(device.serial)
             self.log(f"选中设备 {device.serial}")
@@ -490,6 +616,115 @@ class PinchZoomApp:
             self.set_status("自动启动失败")
             self.log(f"错误: {exc}")
             messagebox.showerror("自动启动失败", str(exc))
+
+    def _show_no_device_guide(self, disc: Discovery | None = None):
+        """找不到手机时，给出三条照着做就能连上的路。"""
+        dlg = tk.Toplevel(self.root)
+        dlg.title("没找到手机 —— 照着做就行")
+        dlg.geometry("640x470")
+        dlg.attributes("-topmost", True)
+
+        reason = ""
+        if disc is not None:
+            if disc.mdns_repaired:
+                reason = "（已自动重启 adb 服务修好 mDNS）"
+            elif disc.unpaired:
+                reason = "（手机把无线调试的配对关系重置了，要重新配对一次）"
+            elif disc.connect_addr:
+                reason = "（找到了手机地址但连不上，手机可能还没开无线调试）"
+        ttk.Label(dlg, text=f"没找到手机 {reason}",
+                  font=("Microsoft YaHei UI", 11, "bold")).pack(anchor="w", padx=14, pady=(12, 6))
+
+        body = tk.Text(dlg, font=("Microsoft YaHei UI", 10), height=15, wrap="word")
+        body.pack(fill="both", expand=True, padx=14)
+        body.insert("1.0", (
+            "① 只用无线（跟昨天一样的用法）\n"
+            "    手机：设置 → 开发者选项 → 无线调试 → 点「使用配对码配对设备」\n"
+            "    手机会弹出一个「IP 地址和端口」和 6 位配对码\n"
+            "    点下面「重新配对」→ IP:端口 点「自动发现」自动填好，配对码照抄手机\n\n"
+            "② 最省事（弄一次，以后天天都能连，不用再配对）\n"
+            "    用数据线把手机插到电脑 → 手机「开发者选项」里打开「USB 调试」→\n"
+            "    手机上弹「允许 USB 调试吗」点允许 → 点下面「用 USB 固定端口」\n\n"
+            "③ 手动填地址\n"
+            "    把手机「无线调试」主界面显示的 IP 地址和端口填进上面的「序列号」框，点「连接」"
+        ))
+        body.configure(state="disabled")
+
+        row = ttk.Frame(dlg)
+        row.pack(fill="x", padx=14, pady=10)
+        ttk.Button(row, text="重新配对",
+                   command=lambda: (dlg.destroy(), self._pair_dialog())).pack(side="left")
+        ttk.Button(row, text="用 USB 固定端口",
+                   command=lambda: (dlg.destroy(), self._fix_port_usb())).pack(side="left", padx=8)
+        ttk.Button(row, text="手动填地址",
+                   command=lambda: (dlg.destroy(), self._connect_dialog())).pack(side="left")
+        ttk.Button(row, text="关闭", command=dlg.destroy).pack(side="right")
+
+    def _fix_port_usb(self):
+        """用 USB 把手机切成固定 TCP 端口 5555，以后每天直接连这个地址。
+
+        普通 TCP 不走无线调试那套 TLS 配对，手机重启过、无线调试关掉都不影响。
+        """
+        try:
+            adb = self._make_adb()
+            adb.start_server()
+            devices = [d for d in adb.devices() if d["state"] == "device"]
+            usb = [d for d in devices if ":" not in d["serial"]]
+            if not usb:
+                messagebox.showwarning(
+                    "USB 固定端口",
+                    "没检测到用数据线连着的手机。\n\n"
+                    "请按顺序做：\n"
+                    "1. 用数据线把手机插到电脑\n"
+                    "2. 手机：设置 → 开发者选项 → 打开「USB 调试」\n"
+                    "3. 手机上弹「允许 USB 调试吗」→ 点「允许」\n"
+                    "4. 回到这里再点一次「用 USB 固定端口」",
+                )
+                return
+            serial = usb[0]["serial"]
+            self.log(f"USB 设备: {serial}")
+            ip = adb.wifi_ip(serial=serial)
+            self.log(f"手机 WiFi IP: {ip or '取不到'}")
+
+            res = adb.tcpip(5555, serial=serial)
+            out = (res.stdout or res.stderr or "").strip()
+            self.log(f"adb tcpip 5555: {out}")
+
+            addr = None
+            for _ in range(24):
+                time.sleep(0.5)
+                for d in adb.devices():
+                    if d["state"] == "device" and d["serial"].endswith(":5555"):
+                        addr = d["serial"]
+                        break
+                if addr:
+                    break
+            if not addr and ip:
+                addr = f"{ip}:5555"
+                cres = adb.connect(addr)
+                self.log(f"连接 {addr}: {(cres.stdout or cres.stderr).strip()}")
+                time.sleep(0.5)
+                online = any(d["serial"] == addr and d["state"] == "device" for d in adb.devices())
+                if not online:
+                    addr = None
+            if not addr:
+                messagebox.showerror("USB 固定端口", "切换端口没有成功，详情看日志。")
+                return
+
+            self.config["fixed_addr"] = addr
+            save_config(self.config)
+            self.log(f"已固定端口 {addr}：以后直接连它，不用再开无线调试，也不用再配对")
+            self.var_serial.set(addr)
+            messagebox.showinfo(
+                "USB 固定端口",
+                f"搞定！\n\n以后直接连 {addr} 就行，\n"
+                "不用再开手机的无线调试，也不用再配对了。\n\n"
+                "（手机重启过以后需要再插一次 USB 重来这一步）",
+            )
+            self._auto_start()
+        except (AdbError, RuntimeError) as exc:
+            self.log(f"错误: {exc}")
+            messagebox.showerror("USB 固定端口", str(exc))
 
     def _auto_pick_window(self, quiet: bool = False):
         """按「客户区宽高比是否匹配手机屏幕」自动找出投屏窗口。"""
@@ -526,11 +761,12 @@ class PinchZoomApp:
         """启动时自动扫描一次设备，把已连接的设备填上。"""
         try:
             adb = self._make_adb()
-            candidates = scan_devices(adb, auto_connect=True)
-            device = pick_device(candidates)
+            disc = self._discover_devices(adb)
+            self._discovery = disc
+            device = pick_device(disc.devices)
             if device is not None and not self.var_serial.get().strip():
                 self.var_serial.set(device.serial)
-                self.log(f"自动发现设备: {device.serial}")
+                self.log(f"自动发现设备: {device.serial}（{device.source}）")
         except Exception:
             pass
 

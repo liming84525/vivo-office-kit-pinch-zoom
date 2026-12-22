@@ -15,7 +15,8 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from pinchzoom.adbutil import Adb  # noqa: E402
-from pinchzoom.autodetect import find_mirror_windows, pick_device, pick_window, scan_devices  # noqa: E402
+from pinchzoom.autodetect import discover_devices, find_mirror_windows, pick_device, pick_window  # noqa: E402
+from pinchzoom.config import load_config  # noqa: E402
 from pinchzoom.deviceinfo import query_display_info  # noqa: E402
 from pinchzoom.injector import PinchInjector  # noqa: E402
 from pinchzoom.mapper import ScreenMapper  # noqa: E402
@@ -43,12 +44,21 @@ def main() -> int:
     adb = Adb(ADB, args.serial)
 
     print("1) 自动扫描设备")
-    devices = scan_devices(adb, auto_connect=True)
+    cfg = load_config()
+    disc = discover_devices(
+        adb,
+        last_addr=cfg.get("last_addr", ""),
+        fixed_addr=cfg.get("fixed_addr", ""),
+        log=lambda msg: print(f"   · {msg}"),
+    )
+    devices = disc.devices
     for d in devices:
         print(f"   {d.serial}  来源={d.source}  状态={d.state}")
     device = pick_device(devices)
     if device is None:
         print("没有可用设备")
+        if disc.unpaired:
+            print("   原因：手机重置了无线调试配对，需要重新配对一次")
         return 2
     adb.serial = device.serial
     print(f"   -> 选中 {device.serial}")

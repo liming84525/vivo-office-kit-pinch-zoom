@@ -77,13 +77,14 @@ def _pinch(args) -> int:
 
 
 def _pair(args) -> int:
-    from .adbutil import Adb, AdbError
+    from .adbutil import Adb, AdbError, explain_pair_failure
 
     try:
         adb = Adb(args.adb)
         res = adb.pair(args.addr, args.code)
         print(f"配对 {args.addr}: {(res.stdout or res.stderr).strip()}")
         if not res.ok:
+            print(explain_pair_failure((res.stderr or res.stdout).strip()))
             return 2
         target = args.connect or args.addr
         cres = adb.connect(target)
@@ -98,6 +99,45 @@ def _pair(args) -> int:
     return 0
 
 
+def _discover(args) -> int:
+    """多路兜底地找手机，并把每一步的结果打印出来（排查用）。"""
+    from .adbutil import Adb, AdbError
+    from .autodetect import discover_devices, pick_device
+    from .config import load_config
+
+    cfg = load_config()
+    try:
+        adb = Adb(args.adb)
+        adb.start_server()
+        print(f"adb: {adb.adb_path}")
+        disc = discover_devices(
+            adb,
+            last_addr=cfg.get("last_addr", ""),
+            fixed_addr=cfg.get("fixed_addr", ""),
+            log=lambda msg: print(f"  · {msg}"),
+        )
+        print("设备：")
+        for dev in disc.devices:
+            print(f"  {dev.serial}  来源={dev.source}  状态={dev.state}  {dev.note}")
+        if disc.pair_addr:
+            print(f"配对地址: {disc.pair_addr}")
+        if disc.connect_addr:
+            print(f"连接地址: {disc.connect_addr}")
+        device = pick_device(disc.devices)
+        if device is None:
+            print("没找到可用设备。")
+            if disc.unpaired:
+                print("原因：手机重置了无线调试配对 —— 需要重新配对一次（手机「使用配对码配对设备」）。")
+            elif disc.mdns_repaired:
+                print("原因：mDNS 响应器刚重启过，再点一次「一键开始」即可。")
+            return 2
+        print(f"选中: {device.serial}")
+        return 0
+    except (AdbError, RuntimeError) as exc:
+        print(f"错误: {exc}")
+        return 2
+
+
 def main(argv: list[str] | None = None) -> int:
     from .console import enable_utf8_console
 
@@ -105,6 +145,10 @@ def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv and argv[0] == "selftest":
         return _selftest()
+    if argv and argv[0] == "discover":
+        ap = argparse.ArgumentParser(prog="discover")
+        ap.add_argument("--adb", default=None)
+        return _discover(ap.parse_args(argv[1:]))
     if argv and argv[0] == "probe":
         ap = argparse.ArgumentParser(prog="probe")
         ap.add_argument("--adb", default=None)

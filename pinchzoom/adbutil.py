@@ -100,10 +100,11 @@ class Adb:
 
     # -- 底层执行 ---------------------------------------------------------
     def run(self, *args: str, timeout: float | None = None,
-            check: bool = False) -> AdbResult:
+            check: bool = False, serial: str | None = None) -> AdbResult:
         cmd = [self.adb_path]
-        if self.serial:
-            cmd += ["-s", self.serial]
+        target = self.serial if serial is None else serial
+        if target:
+            cmd += ["-s", target]
         cmd += list(args)
         try:
             proc = subprocess.run(
@@ -168,7 +169,12 @@ class Adb:
         return self.run("disconnect", address, timeout=20)
 
     def pair(self, address: str, code: str) -> AdbResult:
-        # 配对码是纯数字，直接走 stdin，避免出现在进程命令行里
+        # 配对码是纯数字，直接走 stdin，避免出现在进程命令行里。
+        # 顺手把 BOM / 空白 / 不可见字符清掉——从别处粘贴过来的码可能带
+        # UTF-8 BOM，一旦带上，配对会报一句看不懂的 "protocol fault"。
+        code = normalize_pair_code(code)
+        if not code:
+            raise AdbError("配对码不能为空")
         try:
             proc = subprocess.run(
                 [self.adb_path, "pair", address],
@@ -223,8 +229,105 @@ class Adb:
                 connect = connect or address
         return pairing, connect
 
+    # -- 自愈 / 固定端口 ----------------------------------------------------
+
+    def mdns_available(self) -> bool:
+        """adb 自带的 mDNS 响应器是不是还活着。
+
+        长时间不动的 adb 服务偶尔会把响应器搞挂（`adb mdns check` 报
+        "ERROR: mdns daemon unavailable"），这时 `adb mdns services` 会静默返回空，
+        无线调试设备就再也发现不了了。
+        """
+        try:
+            res = self.run("mdns", "check", timeout=15)
+        except AdbError:
+            return False
+        text = ((res.stdout or "") + " " + (res.stderr or "")).strip()
+        if not text:
+            return False
+        return "unavailable" not in text.lower() and "error" not in text.lower()
+
+    def restart_server(self) -> None:
+        """重启 adb 服务（会把已有的 adb 连接全部断开）。"""
+        import time as _time
+
+        try:
+            self.run("kill-server", timeout=20)
+        except AdbError:
+            pass
+        _time.sleep(1.5)
+        self.run("start-server", timeout=30)
+
+    def tcpip(self, port: int = 5555, serial: str | None = None) -> AdbResult:
+        """让手机用普通 TCP 监听指定端口（不走无线调试那套 TLS 配对）。
+
+        需要先用 USB 连上并信任过这台电脑；执行成功后手机会变成 <IP>:<port>。
+        """
+        return self.run("tcpip", str(port), timeout=30, serial=serial)
+
+    def wifi_ip(self, serial: str | None = None) -> str | None:
+        """取手机 wlan0 的 IPv4 地址（拿不到返回 None）。"""
+        for command in ("ip -4 addr show wlan0", "ifconfig wlan0"):
+            try:
+                res = self.run("shell", command, timeout=20, serial=serial)
+            except AdbError:
+                continue
+            ip = parse_wifi_ip((res.stdout or "") + "\n" + (res.stderr or ""))
+            if ip:
+                return ip
+        return None
+
 
 _DEVICE_SIZE_RE = re.compile(r"(Physical|Override) size:\s*(\d+)x(\d+)")
+_INET_RE = re.compile(r"\binet\s+(?:addr:)?(\d+\.\d+\.\d+\.\d+)")
+_IFCONFIG_IP_RE = re.compile(r"\bip\s+(?:addr:)?(\d+\.\d+\.\d+\.\d+)")
+
+
+def parse_wifi_ip(text: str) -> str | None:
+    """从 `ip -4 addr show wlan0` / `ifconfig wlan0` 输出里取 IPv4。"""
+    if not text:
+        return None
+    m = _INET_RE.search(text)
+    if m:
+        return m.group(1)
+    m = _IFCONFIG_IP_RE.search(text)
+    if m:
+        return m.group(1)
+    return None
+
+
+def normalize_pair_code(code: str) -> str:
+    """把配对码洗干净：去掉 BOM、空白和不可见字符，只留数字。
+
+    粘贴来的码常带 UTF-8 BOM（EF BB BF），带着它配对会失败，
+    而且 adb 只会报一句 "protocol fault (couldn't read status message)"。
+    """
+    if not code:
+        return ""
+    text = code.replace("\ufeff", "")
+    text = "".join(ch for ch in text if ch.isdigit())
+    return text.strip()
+
+
+def explain_pair_failure(out: str) -> str:
+    """把 `adb pair` 的失败翻译成人话。纯函数，方便单测。
+
+    Android 的配对码只有约 5 分钟有效期；过期/输错时 adb 只会报一句
+    "protocol fault (couldn't read status message)"，用户完全看不懂。
+    """
+    low = (out or "").lower()
+    if "protocol fault" in low or "unable to decrypt" in low or "failed to decrypt" in low:
+        return ("配对码不对或已经过期（有效期只有约 5 分钟）。\n"
+                "请关掉手机上的配对弹窗再重新打开一次，拿新的 6 位码马上填进来。")
+    if "invalid pairing" in low or "incorrect" in low or "wrong code" in low:
+        return "配对码不正确，请照着手机上的 6 位码重新输入。"
+    if "connection refused" in low or "cannot connect" in low or "failed to connect" in low:
+        return ("连不上手机的配对端口。\n"
+                "请确认手机的配对弹窗还开着，并且手机和电脑连的是同一个 Wi-Fi。")
+    if "certificate" in low:
+        return ("手机这边的配对状态变了。\n"
+                "请关掉手机上的配对弹窗重新打开一次，再拿新的配对码。")
+    return (out or "").strip() or "配对失败"
 
 
 def parse_wm_size(text: str) -> tuple[int, int] | None:

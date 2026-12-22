@@ -201,6 +201,130 @@ def test_window_scoring() -> None:
     check(score_window("小窗口", "X", (100, 100), device) is None, "过小的窗口被排除")
 
 
+def test_discovery_logic() -> None:
+    print("7) 设备发现（多路兜底）")
+    import socket
+
+    from .adbutil import AdbResult
+    from .autodetect import (
+        DeviceCandidate,
+        classify_connect_output,
+        discover_devices,
+        pick_device,
+        try_connect,
+    )
+
+    # adb connect 输出归类
+    check(classify_connect_output("connected to 192.168.1.180:39235") == "ok", "连接成功")
+    check(classify_connect_output("already connected to 192.168.1.180:39235") == "already", "已经连着")
+    check(classify_connect_output("failed to connect to 192.168.1.180:39235") == "refused", "连接被拒")
+    check(classify_connect_output("cannot connect to 192.168.1.180:39235") == "refused", "无法连接")
+    check(classify_connect_output("") == "failed", "空输出算失败")
+
+    class FakeAdb:
+        def __init__(self, devices=None, connect_text=None, mdns=None, mdns_ok=True):
+            self._devices = devices or []
+            self._connect_text = connect_text or {}
+            self._mdns = mdns or []
+            self.mdns_ok = mdns_ok
+            self.restarted = 0
+            self.connected: list[str] = []
+
+        def devices(self):
+            return list(self._devices)
+
+        def connect(self, address):
+            self.connected.append(address)
+            return AdbResult(0, self._connect_text.get(address,
+                                 f"failed to connect to {address}"), "")
+
+        def mdns_available(self):
+            return self.mdns_ok
+
+        def restart_server(self):
+            self.restarted += 1
+
+        def mdns_services(self):
+            return list(self._mdns)
+
+    # 陈旧地址连不上，不能影响其它路线的发现
+    fake = FakeAdb(
+        devices=[{"serial": "10AF2E27U6002ZQ", "state": "device"}],
+        connect_text={},
+    )
+    disc = discover_devices(fake, last_addr="192.168.1.180:39135", fixed_addr="",
+                            probe_timeout=0.05)
+    usb = [d for d in disc.devices if d.source == "usb"]
+    check(len(usb) == 1 and usb[0].online, "USB 设备照常被发现（陈旧地址不影响）")
+    check("192.168.1.180:39135" in fake.connected, "上次地址会被尝试连接")
+
+    # mDNS 响应器挂了要自愈
+    fake2 = FakeAdb(mdns_ok=False)
+    discover_devices(fake2, probe_timeout=0.05)
+    check(fake2.restarted == 1, "mDNS 不可用时自动重启 adb 服务", f"重启 {fake2.restarted} 次")
+
+    # 端口通但握手被拒 = 配对失效
+    srv = socket.socket()
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(1)
+    port = srv.getsockname()[1]
+    try:
+        cand = try_connect(FakeAdb(), f"127.0.0.1:{port}", "mdns", probe_timeout=0.5)
+        check(cand.reason == "unpaired", "端口通但连不上 = 配对失效", f"{cand.reason}")
+        cand2 = try_connect(FakeAdb(), "127.0.0.1:1", "mdns", probe_timeout=0.2)
+        check(cand2.reason == "refused", "端口不通 = 连不上", f"{cand2.reason}")
+    finally:
+        srv.close()
+
+    # 挑选优先级：USB > 固定端口 > 无线
+    devs = [
+        DeviceCandidate("192.168.1.180:39235", "mdns", "device"),
+        DeviceCandidate("192.168.1.180:5555", "fixed", "device"),
+        DeviceCandidate("10AF2E27U6002ZQ", "usb", "device"),
+    ]
+    check(pick_device(devs).source == "usb", "优先用 USB")
+    check(pick_device(devs[:2]).source == "fixed", "没有 USB 时用固定端口")
+    check(pick_device([DeviceCandidate("x", "mdns", "offline")]) is None,
+          "没有在线设备时返回 None")
+
+
+def test_net_helpers() -> None:
+    print("8) 网络小工具")
+    from .adbutil import explain_pair_failure, parse_wifi_ip
+    from .netutil import local_ipv4, subnet_hosts, tcp_probe
+
+    check(parse_wifi_ip("    inet 192.168.1.180/24 brd 192.168.1.255 scope global wlan0")
+          == "192.168.1.180", "解析 ip addr 的 wlan0 地址")
+    check(parse_wifi_ip("wlan0: ip 192.168.1.180  mask 255.255.255.0  flags [UP]")
+          == "192.168.1.180", "解析 ifconfig 的 wlan0 地址")
+    check(parse_wifi_ip("") is None, "没有地址时返回 None")
+
+    hosts = subnet_hosts("192.168.1.12", 24)
+    check(len(hosts) == 254, "/24 展开 254 个地址", f"{len(hosts)}")
+    check("192.168.1.180" in hosts, "包含手机地址")
+    check(subnet_hosts("乱写的", 24) == [], "非法 IP 返回空")
+
+    ip = local_ipv4()
+    check(ip is None or (ip.count(".") == 3 and not ip.startswith("127.")),
+          "取本机局域网 IP", f"{ip}")
+    check(tcp_probe("127.0.0.1", 1, timeout=0.2) is False, "关闭的端口探测为 False")
+
+    # 配对失败要翻译成人话
+    msg = explain_pair_failure("error: protocol fault (couldn't read status message): No error")
+    check("过期" in msg, "配对码过期有明确提示", msg)
+    check("protocol fault" not in msg, "不再把原始英文错误丢给用户")
+    check("连不上" in explain_pair_failure("failed to connect to 1.2.3.4:5"), "连不上端口有提示")
+    check(explain_pair_failure("") != "", "空输出也有兜底文案")
+
+    # 配对码净化（带 BOM / 空格 / 换行都能救回来）
+    from .adbutil import normalize_pair_code
+    check(normalize_pair_code("769308") == "769308", "正常配对码原样保留")
+    check(normalize_pair_code("\ufeff\ufeff769308\r\n") == "769308", "去掉 UTF-8 BOM 和换行")
+    check(normalize_pair_code(" 76 9308 ") == "769308", "去掉空格")
+    check(normalize_pair_code("") == "", "空码返回空")
+    check(normalize_pair_code("abcdef") == "", "非数字全部剔除")
+
+
 def run_all() -> bool:
     global _failures, _checks
     enable_utf8_console()
@@ -214,6 +338,8 @@ def run_all() -> bool:
     test_adb_parsers()
     test_injector_sequence()
     test_window_scoring()
+    test_discovery_logic()
+    test_net_helpers()
     print("-" * 46)
     if _failures:
         print(f"失败 {len(_failures)}/{_checks} 项:")

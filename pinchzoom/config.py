@@ -10,6 +10,8 @@ from typing import Any
 DEFAULTS: dict[str, Any] = {
     "adb_path": "",                 # 留空=自动发现
     "serial": "",                   # adb 设备序列号
+    "last_addr": "",                # 上一次连成功的地址（IP:端口），端口没变时直接可用
+    "fixed_addr": "",               # USB 固定端口 <IP>:5555，连过就不受无线调试开关影响
     "window_keywords": "vivo",      # 投屏窗口标题关键字（逗号分隔）
     "zoom_step": 1.12,              # 每个滚轮刻度的倍率
     "angle_deg": 0.0,               # 捏合方向：0=水平，45=对角
