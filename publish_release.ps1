@@ -1,4 +1,4 @@
-# Publish a GitHub release + upload an asset.
+﻿# Publish a GitHub release + upload an asset.
 #
 # Credentials come from the Windows Credential Manager via `git credential fill`.
 # The token is never printed and never left on disk: it is read from a temporary
@@ -7,8 +7,12 @@
 # Usage (from the repo root):
 #   powershell -NoProfile -ExecutionPolicy Bypass -File .\publish_release.ps1
 #
-# Requires: a token in Windows Credential Manager for https://github.com
-#           (git credential-manager github login --browser)
+# If the release for the tag already exists, it is reused: the old asset is
+# deleted and the freshly built exe is uploaded in its place.
+#
+# NOTE: this file is kept as UTF-8 **with BOM** on purpose. If Chinese text is
+# added later, PowerShell 5.1 reads .ps1 files without a BOM as ANSI and the
+# parse fails with a confusing "missing the terminator" error.
 
 $ErrorActionPreference = 'Continue'
 
@@ -24,6 +28,8 @@ if (-not (Test-Path $tmpDir)) { New-Item -ItemType Directory -Path $tmpDir | Out
 $inFile = Join-Path $tmpDir 'cred_in.txt'
 $outFile = Join-Path $tmpDir 'cred_out.txt'
 $errFile = Join-Path $tmpDir 'cred_err.txt'
+$payloadFile = Join-Path $tmpDir 'payload.json'
+$updateFile = Join-Path $tmpDir 'update.json'
 
 function Get-GitHubToken {
     # git credential fill on Windows only reads the request from a real file
@@ -50,8 +56,8 @@ try {
     Write-Output "token acquired (length $($token.Length)), not printed"
 
     $headers = @{ Authorization = "Bearer $token"; 'User-Agent' = 'PinchZoom-release' }
-
     $bodyText = [System.IO.File]::ReadAllText($notes, [System.Text.Encoding]::UTF8)
+
     $payload = @{
         tag_name   = $tag
         name       = $releaseName
@@ -59,62 +65,59 @@ try {
         draft      = $false
         prerelease = $false
     } | ConvertTo-Json -Depth 5
-    $payloadFile = Join-Path $tmpDir 'payload.json'
     [System.IO.File]::WriteAllText($payloadFile, $payload, (New-Object System.Text.UTF8Encoding($false)))
 
+    $rel = $null
     try {
+        $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/$repo/releases/tags/$tag" -Headers $headers
+    } catch {
         $rel = $null
-        try {
-            $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/$repo/releases/tags/$tag" -Headers $headers
-        } catch {
-            $rel = $null
-        }
+    }
 
-        if ($rel) {
-            Write-Output "release $tag 已存在 (id=$($rel.id))，复用并替换资产"
-            foreach ($old in $rel.assets) {
-                Write-Output "  删除旧资产: $($old.name)"
-                Invoke-RestMethod -Method Delete `
-                    -Uri "https://api.github.com/repos/$repo/releases/assets/$($old.id)" -Headers $headers
-            }
-            $upd = @{
-                tag_name   = $tag
-                name       = $releaseName
-                body       = $bodyText
-                draft      = $false
-                prerelease = $false
-            } | ConvertTo-Json -Depth 5
-            $updFile = Join-Path $tmpDir 'update.json'
-            [System.IO.File]::WriteAllText($updFile, $upd, (New-Object System.Text.UTF8Encoding($false)))
-            $rel = Invoke-RestMethod -Method Patch -Uri "https://api.github.com/repos/$repo/releases/$($rel.id)" `
-                -Headers $headers -InFile $updFile -ContentType 'application/json; charset=utf-8'
-            Write-Output "  发布说明已更新"
-        } else {
-            try {
-                $rel = Invoke-RestMethod -Method Post -Uri "https://api.github.com/repos/$repo/releases" `
-                    -Headers $headers -InFile $payloadFile -ContentType 'application/json; charset=utf-8'
-                Write-Output "release created: id=$($rel.id)  $($rel.html_url)"
-            } catch {
-                Write-Output "ERROR creating release: $($_.Exception.Message)"
-                if ($_.ErrorDetails) { Write-Output $_.ErrorDetails.Message }
-                exit 1
-            }
+    if ($rel) {
+        Write-Output "release $tag already exists (id=$($rel.id)) - reusing it"
+        foreach ($old in $rel.assets) {
+            Write-Output "  deleting old asset: $($old.name)"
+            Invoke-RestMethod -Method Delete `
+                -Uri "https://api.github.com/repos/$repo/releases/assets/$($old.id)" -Headers $headers
         }
-
-        $uploadUrl = "https://uploads.github.com/repos/$repo/releases/$($rel.id)/assets?name=PinchZoom.exe"
+        $upd = @{
+            tag_name   = $tag
+            name       = $releaseName
+            body       = $bodyText
+            draft      = $false
+            prerelease = $false
+        } | ConvertTo-Json -Depth 5
+        [System.IO.File]::WriteAllText($updateFile, $upd, (New-Object System.Text.UTF8Encoding($false)))
+        $rel = Invoke-RestMethod -Method Patch -Uri "https://api.github.com/repos/$repo/releases/$($rel.id)" `
+            -Headers $headers -InFile $updateFile -ContentType 'application/json; charset=utf-8'
+        Write-Output "  release notes updated"
+    } else {
         try {
-            $asset = Invoke-RestMethod -Method Post -Uri $uploadUrl -Headers $headers `
-                -InFile $exe -ContentType 'application/octet-stream'
-            Write-Output "asset uploaded: $($asset.name)  $($asset.size) bytes"
-            Write-Output "download: $($asset.browser_download_url)"
+            $rel = Invoke-RestMethod -Method Post -Uri "https://api.github.com/repos/$repo/releases" `
+                -Headers $headers -InFile $payloadFile -ContentType 'application/json; charset=utf-8'
+            Write-Output "release created: id=$($rel.id)  $($rel.html_url)"
         } catch {
-            Write-Output "ERROR uploading asset: $($_.Exception.Message)"
+            Write-Output "ERROR creating release: $($_.Exception.Message)"
             if ($_.ErrorDetails) { Write-Output $_.ErrorDetails.Message }
             exit 1
         }
-    } finally {
+    }
+
+    $uploadUrl = "https://uploads.github.com/repos/$repo/releases/$($rel.id)/assets?name=PinchZoom.exe"
+    try {
+        $asset = Invoke-RestMethod -Method Post -Uri $uploadUrl -Headers $headers `
+            -InFile $exe -ContentType 'application/octet-stream'
+        Write-Output "asset uploaded: $($asset.name)  $($asset.size) bytes"
+        Write-Output "download: $($asset.browser_download_url)"
+    } catch {
+        Write-Output "ERROR uploading asset: $($_.Exception.Message)"
+        if ($_.ErrorDetails) { Write-Output $_.ErrorDetails.Message }
+        exit 1
+    }
+} finally {
     # 立刻抹掉临时文件里的 token（用覆盖写，不留残骸）
-    foreach ($f in @($outFile, $errFile, $inFile, (Join-Path $tmpDir 'payload.json'))) {
+    foreach ($f in @($outFile, $errFile, $inFile, $payloadFile, $updateFile)) {
         try { [System.IO.File]::WriteAllText($f, '') } catch { }
     }
     $token = $null
