@@ -133,6 +133,9 @@
 # 离线自检（不需要手机），正常输出以 ALL OK 结尾
 python -m pinchzoom selftest
 
+# 看版本号（窗口标题里也会显示：PinchZoom v1.1.0 · …）
+python -m pinchzoom version
+
 # 排查「找不到手机」：把四路发现的每一步都打印出来
 python -m pinchzoom discover
 

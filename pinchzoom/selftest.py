@@ -325,6 +325,17 @@ def test_net_helpers() -> None:
     check(normalize_pair_code("abcdef") == "", "非数字全部剔除")
 
 
+def test_version() -> None:
+    print("9) 版本号")
+    import re
+
+    from . import __version__
+
+    check(bool(re.fullmatch(r"\d+\.\d+\.\d+", __version__)),
+          "版本号格式为 x.y.z", f"{__version__}")
+    check(__version__ == "1.1.0", "当前版本为 1.1.0", f"{__version__}")
+
+
 def run_all() -> bool:
     global _failures, _checks
     enable_utf8_console()
@@ -340,6 +351,7 @@ def run_all() -> bool:
     test_window_scoring()
     test_discovery_logic()
     test_net_helpers()
+    test_version()
     print("-" * 46)
     if _failures:
         print(f"失败 {len(_failures)}/{_checks} 项:")

@@ -15,7 +15,7 @@ import time
 import tkinter as tk
 from tkinter import messagebox, ttk
 
-from . import winapi
+from . import __version__, winapi
 from .adbutil import Adb, AdbError, explain_pair_failure, normalize_pair_code
 from .autodetect import (
     Discovery,
@@ -30,7 +30,6 @@ from .injector import PinchInjector
 from .mapper import Rect, ScreenMapper
 from .server import ScrcpyServerSession, ServerError, find_server_jar
 from .winhook import MouseWheelHook
-
 
 class CalibrationOverlay(tk.Toplevel):
     """全屏半透明遮罩，让用户框选投屏窗口里的手机画面区域。"""
@@ -142,7 +141,7 @@ class PinchZoomApp:
         self._pair_var: tk.StringVar | None = None
 
         self.root = tk.Tk()
-        self.root.title("PinchZoom · 投屏双指缩放助手")
+        self.root.title(f"PinchZoom v{__version__} · 投屏双指缩放助手")
         self.root.geometry("660x560")
         self.root.minsize(620, 480)
 

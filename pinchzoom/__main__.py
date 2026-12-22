@@ -138,6 +138,13 @@ def _discover(args) -> int:
         return 2
 
 
+def _version(_args) -> int:
+    from . import __version__
+
+    print(f"PinchZoom {__version__}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     from .console import enable_utf8_console
 
@@ -145,6 +152,8 @@ def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv and argv[0] == "selftest":
         return _selftest()
+    if argv and argv[0] == "version":
+        return _version(argv[1:])
     if argv and argv[0] == "discover":
         ap = argparse.ArgumentParser(prog="discover")
         ap.add_argument("--adb", default=None)

@@ -63,27 +63,56 @@ try {
     [System.IO.File]::WriteAllText($payloadFile, $payload, (New-Object System.Text.UTF8Encoding($false)))
 
     try {
-        $rel = Invoke-RestMethod -Method Post -Uri "https://api.github.com/repos/$repo/releases" `
-            -Headers $headers -InFile $payloadFile -ContentType 'application/json; charset=utf-8'
-        Write-Output "release created: id=$($rel.id)  $($rel.html_url)"
-    } catch {
-        Write-Output "ERROR creating release: $($_.Exception.Message)"
-        if ($_.ErrorDetails) { Write-Output $_.ErrorDetails.Message }
-        exit 1
-    }
+        $rel = $null
+        try {
+            $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/$repo/releases/tags/$tag" -Headers $headers
+        } catch {
+            $rel = $null
+        }
 
-    $uploadUrl = "https://uploads.github.com/repos/$repo/releases/$($rel.id)/assets?name=PinchZoom.exe"
-    try {
-        $asset = Invoke-RestMethod -Method Post -Uri $uploadUrl -Headers $headers `
-            -InFile $exe -ContentType 'application/octet-stream'
-        Write-Output "asset uploaded: $($asset.name)  $($asset.size) bytes"
-        Write-Output "download: $($asset.browser_download_url)"
-    } catch {
-        Write-Output "ERROR uploading asset: $($_.Exception.Message)"
-        if ($_.ErrorDetails) { Write-Output $_.ErrorDetails.Message }
-        exit 1
-    }
-} finally {
+        if ($rel) {
+            Write-Output "release $tag 已存在 (id=$($rel.id))，复用并替换资产"
+            foreach ($old in $rel.assets) {
+                Write-Output "  删除旧资产: $($old.name)"
+                Invoke-RestMethod -Method Delete `
+                    -Uri "https://api.github.com/repos/$repo/releases/assets/$($old.id)" -Headers $headers
+            }
+            $upd = @{
+                tag_name   = $tag
+                name       = $releaseName
+                body       = $bodyText
+                draft      = $false
+                prerelease = $false
+            } | ConvertTo-Json -Depth 5
+            $updFile = Join-Path $tmpDir 'update.json'
+            [System.IO.File]::WriteAllText($updFile, $upd, (New-Object System.Text.UTF8Encoding($false)))
+            $rel = Invoke-RestMethod -Method Patch -Uri "https://api.github.com/repos/$repo/releases/$($rel.id)" `
+                -Headers $headers -InFile $updFile -ContentType 'application/json; charset=utf-8'
+            Write-Output "  发布说明已更新"
+        } else {
+            try {
+                $rel = Invoke-RestMethod -Method Post -Uri "https://api.github.com/repos/$repo/releases" `
+                    -Headers $headers -InFile $payloadFile -ContentType 'application/json; charset=utf-8'
+                Write-Output "release created: id=$($rel.id)  $($rel.html_url)"
+            } catch {
+                Write-Output "ERROR creating release: $($_.Exception.Message)"
+                if ($_.ErrorDetails) { Write-Output $_.ErrorDetails.Message }
+                exit 1
+            }
+        }
+
+        $uploadUrl = "https://uploads.github.com/repos/$repo/releases/$($rel.id)/assets?name=PinchZoom.exe"
+        try {
+            $asset = Invoke-RestMethod -Method Post -Uri $uploadUrl -Headers $headers `
+                -InFile $exe -ContentType 'application/octet-stream'
+            Write-Output "asset uploaded: $($asset.name)  $($asset.size) bytes"
+            Write-Output "download: $($asset.browser_download_url)"
+        } catch {
+            Write-Output "ERROR uploading asset: $($_.Exception.Message)"
+            if ($_.ErrorDetails) { Write-Output $_.ErrorDetails.Message }
+            exit 1
+        }
+    } finally {
     # 立刻抹掉临时文件里的 token（用覆盖写，不留残骸）
     foreach ($f in @($outFile, $errFile, $inFile, (Join-Path $tmpDir 'payload.json'))) {
         try { [System.IO.File]::WriteAllText($f, '') } catch { }
