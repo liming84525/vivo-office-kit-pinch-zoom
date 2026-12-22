@@ -10,6 +10,7 @@ from __future__ import annotations
 import random
 import re
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -152,16 +153,26 @@ class ScrcpyServerSession:
 
 
 def find_server_jar() -> Path:
-    """定位随工具分发的 scrcpy-server jar。"""
+    """定位随工具分发的 scrcpy-server jar。
+
+    源码运行时在项目目录的 vendor/ 下；PyInstaller 冻结成 exe 后，
+    资源被解包到 sys._MEIPASS，jar 在那里。
+    """
     here = Path(__file__).resolve().parent
-    candidates = [
-        here.parent / "vendor" / f"scrcpy-server-v{SERVER_VERSION}.jar",
-        here / "vendor" / f"scrcpy-server-v{SERVER_VERSION}.jar",
-        here.parent / "vendor" / "scrcpy-server.jar",
-    ]
-    for c in candidates:
-        if c.is_file():
-            return c
+    roots: list[Path] = []
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        roots.append(Path(meipass) / "vendor")
+    roots.append(here.parent / "vendor")
+    roots.append(here / "vendor")
+
+    names = [f"scrcpy-server-v{SERVER_VERSION}.jar", "scrcpy-server.jar"]
+    for root in roots:
+        for name in names:
+            candidate = root / name
+            if candidate.is_file():
+                return candidate
+
     raise ServerError(
         "找不到 scrcpy-server jar，请确认工具目录下的 vendor/ 里存在 "
         f"scrcpy-server-v{SERVER_VERSION}.jar"

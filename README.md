@@ -13,6 +13,12 @@
 
 [![selftest](https://github.com/liming84525/vivo-office-kit-pinch-zoom/actions/workflows/selftest.yml/badge.svg)](https://github.com/liming84525/vivo-office-kit-pinch-zoom/actions/workflows/selftest.yml)　离线自检（CI 每次推送都跑，必须 ALL OK）
 
+## 下载
+
+**[⬇ PinchZoom.exe v1.0.0](https://github.com/liming84525/vivo-office-kit-pinch-zoom/releases/download/v1.0.0/PinchZoom.exe)** —— 单文件 10.9 MB，双击即用，**不需要装 Python**（自带 scrcpy server）。
+
+只想看代码就克隆仓库：`git clone https://github.com/liming84525/vivo-office-kit-pinch-zoom.git`
+
 ## 效果演示
 
 真机（vivo X200 Pro）注入 1.6 倍双指捏合前后对比 —— 被投屏的浏览器页面**真的**被放大了：
@@ -170,7 +176,9 @@ python tests/ui_auto.py                                  # 跑 GUI 一键开始�
 
 ```
 PinchZoom/
-├─ 启动.bat                 双击启动
+├─ 启动.bat                 双击启动（源码方式，需要 Python）
+├─ 打包.bat                 一键打包成 dist\PinchZoom.exe
+├─ run_pinchzoom.py         独立入口（打包用：隐藏控制台、崩溃写日志）
 ├─ README.md
 ├─ LICENSE                  自研代码 MIT（vendor 内的 scrcpy server 为 Apache-2.0，见 NOTICE）
 ├─ NOTICE                  第三方组件归属
@@ -189,9 +197,19 @@ PinchZoom/
 │  ├─ config.py             配置持久化
 │  ├─ ui.py                 主界面
 │  └─ selftest.py           离线自检
-├─ tests/                   hook_check / live_check / auto_flow / ui_auto / list_windows / inspect_window
+├─ scripts/make_icon.py     生成应用图标（打包时用）
+├─ tests/                   hook_check / live_check / auto_flow / ui_auto / exe_gui_check / list_windows / inspect_window
 ├─ vendor/scrcpy-server-v3.1.jar
 ├─ docs/demo/               真机演示截图
 ├─ docs/superpowers/specs/  设计文档
 └─ .github/workflows/       CI（windows-latest 跑 selftest）
 ```
+
+## 十、自己打包 exe
+
+```bat
+打包.bat
+```
+
+会依次：建 venv → 装 PyInstaller/Pillow → 生成图标 → 产出 `dist\PinchZoom.exe`
+（内置 scrcpy server，别人下载即用）。打包后可用 `PinchZoom.exe selftest` 自检。
