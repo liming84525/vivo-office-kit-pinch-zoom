@@ -249,3 +249,12 @@ PinchZoom/
 
 会依次：建 venv → 装 PyInstaller/Pillow → 生成图标 → 产出 `dist\PinchZoom.exe`
 （内置 scrcpy server，别人下载即用）。打包后可用 `PinchZoom.exe selftest` 自检。
+
+### 发布新版本
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\publish_release.ps1
+```
+
+从 Windows 凭据管理器取 GitHub token（全程不打印、不落盘，临时文件读完立刻抹掉），
+建 Release 并上传 `dist\PinchZoom.exe`。发版说明写在 `docs/release-notes-v1.1.0.md`。

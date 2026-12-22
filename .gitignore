@@ -8,6 +8,7 @@ venv/
 # 打包产物
 build/
 dist/
+.release_tmp/
 *.spec
 *.zip
 
